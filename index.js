@@ -370,7 +370,10 @@ async function runLocalhostRun(protocol, port) {
 
   // localhost.run uses SSH to create HTTP tunnels
   // ssh -o StrictHostKeyChecking=no -R 80:localhost:PORT ssh.localhost.run
-  startBackgroundProcess('ssh', ['-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=60', '-R', `80:127.0.0.1:${port}`, 'ssh.localhost.run'], log);
+  // -T: no pseudo-terminal. Windows ssh asks for one even with stdin not a
+  // terminal, and the service then draws its URL in a full-screen TUI that
+  // never reaches the log as text.
+  startBackgroundProcess('ssh', ['-T', '-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=60', '-R', `80:127.0.0.1:${port}`, 'ssh.localhost.run'], log);
 
   for (let i = 0; i < 12; i++) {
     await sleep(5000);
@@ -444,7 +447,8 @@ async function runPinggy(protocol, port) {
 
   // Pinggy uses SSH: for HTTP use a.pinggy.io, for TCP use tcp@a.pinggy.io
   const sshUser = protocol === "tcp" ? "tcp@a.pinggy.io" : "a.pinggy.io";
-  startBackgroundProcess('ssh', ['-p', '443', `-R0:127.0.0.1:${port}`, '-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=60', sshUser], log);
+  // -T: no pseudo-terminal (see runLocalhostRun)
+  startBackgroundProcess('ssh', ['-T', '-p', '443', `-R0:127.0.0.1:${port}`, '-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=60', sshUser], log);
 
   for (let i = 0; i < 12; i++) {
     await sleep(5000);
@@ -494,7 +498,8 @@ async function runServeo(protocol, port) {
   let log = path.join(workingDir, "./serveo.log");
 
   // Serveo: HTTP uses -R 80:localhost:PORT
-  startBackgroundProcess('ssh', ['-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=60', '-R', `80:127.0.0.1:${port}`, 'serveo.net'], log);
+  // -T: no pseudo-terminal (see runLocalhostRun)
+  startBackgroundProcess('ssh', ['-T', '-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=60', '-R', `80:127.0.0.1:${port}`, 'serveo.net'], log);
 
   for (let i = 0; i < 12; i++) {
     await sleep(5000);

@@ -416,6 +416,24 @@ async function runLocalhostRun(protocol, port) {
 }
 
 
+// First Pinggy tunnel address in the ssh output: "host:port" for tcp, the
+// host for http. Free tunnels were *.a.pinggy.link; by 2026-12 they are
+// *.run.pinggy-free.link, printed next to a *.free.pinggy.net alias.
+function parsePinggyLog(logContent, protocol) {
+  const domain = "[A-Za-z0-9._-]+\\.pinggy(?:-free)?\\.(?:link|net)";
+  const re = protocol === "tcp"
+    ? new RegExp("tcp:\\/\\/(" + domain + ":\\d+)")
+    : new RegExp("https?:\\/\\/(" + domain + ")");
+  for (const line of logContent.split('\n')) {
+    if (!line.trim()) continue;
+    const match = line.match(re);
+    if (match && match[1]) {
+      return match[1];
+    }
+  }
+  return "";
+}
+
 async function runPinggy(protocol, port) {
   core.info("Falling back to Pinggy tunnel service...");
 
@@ -433,27 +451,7 @@ async function runPinggy(protocol, port) {
 
     let server = "";
     try {
-      const logContent = readLogFile(log);
-      const lines = logContent.split('\n');
-
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        if (protocol === "tcp") {
-          // TCP mode: match tcp://host:port
-          const match = line.match(/tcp:\/\/([A-Za-z0-9._-]+\.pinggy\.link:\d+)/);
-          if (match && match[1]) {
-            server = match[1];
-            break;
-          }
-        } else {
-          // HTTP mode: match https://xxxx.pinggy.link
-          const match = line.match(/https?:\/\/([A-Za-z0-9._-]+\.pinggy\.link)/);
-          if (match && match[1]) {
-            server = match[1];
-            break;
-          }
-        }
-      }
+      server = parsePinggyLog(readLogFile(log), protocol);
     } catch (e) {
       core.info("Error reading Pinggy log: " + e.message);
     }
@@ -670,5 +668,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseCfLog, cfRetryDelayMs, startBackgroundProcess, stopBackgroundProcess };
+module.exports = { parseCfLog, parsePinggyLog, cfRetryDelayMs, startBackgroundProcess, stopBackgroundProcess };
 

@@ -7,7 +7,7 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const indexJs = path.join(__dirname, "..", "index.js");
-const { parseCfLog, cfRetryDelayMs, startBackgroundProcess, stopBackgroundProcess } = require(indexJs);
+const { parseCfLog, parsePinggyLog, cfRetryDelayMs, startBackgroundProcess, stopBackgroundProcess } = require(indexJs);
 
 function check(log, server, rateLimited, rateLimitLine) {
   assert.deepStrictEqual(parseCfLog(log), { server: server, rateLimited: rateLimited, rateLimitLine: rateLimitLine });
@@ -73,6 +73,31 @@ function testParser() {
   // Empty and malformed input
   check("", "", false, "");
   check('{"message":42}\nnull\n{"message":', "", false, "");
+}
+
+function testPinggy() {
+  // ssh output seen on GitHub runners on 2026-12-02
+  const head = [
+    "Warning: Permanently added '[a.pinggy.io]:443' (RSA) to the list of known hosts.",
+    "Allocated port 2 for remote forward to 127.0.0.1:8899",
+    "You are not authenticated.",
+    "Your tunnel will expire in 60 minutes. Upgrade to Pinggy Pro to get unrestricted tunnels. https://dashboard.pinggy.io",
+  ].join("\n");
+  const http = head + "\nhttps://kvhhh-13-86-110-210.run.pinggy-free.link\nhttps://lhffk-13-86-110-210.free.pinggy.net\n";
+  assert.strictEqual(parsePinggyLog(http, "http"), "kvhhh-13-86-110-210.run.pinggy-free.link");
+  const tcp = head + "\ntcp://iyjib-172-149-48-162.run.pinggy-free.link:40243\n";
+  assert.strictEqual(parsePinggyLog(tcp, "tcp"), "iyjib-172-149-48-162.run.pinggy-free.link:40243");
+
+  // the older domain, and the .net alias alone
+  assert.strictEqual(parsePinggyLog("http://rnxyz-1-2-3-4.a.pinggy.link\n", "http"), "rnxyz-1-2-3-4.a.pinggy.link");
+  assert.strictEqual(parsePinggyLog("tcp://rnxyz-1-2-3-4.a.pinggy.link:41234\n", "tcp"), "rnxyz-1-2-3-4.a.pinggy.link:41234");
+  assert.strictEqual(parsePinggyLog("https://lhffk.free.pinggy.net\r\n", "http"), "lhffk.free.pinggy.net");
+
+  // the ssh host, the dashboard and a tcp address are not http tunnels
+  assert.strictEqual(parsePinggyLog(head + "\n", "http"), "");
+  assert.strictEqual(parsePinggyLog(tcp, "http"), "");
+  assert.strictEqual(parsePinggyLog(http, "tcp"), "");
+  assert.strictEqual(parsePinggyLog("", "tcp"), "");
 }
 
 function testDelays() {
@@ -142,6 +167,7 @@ function testEntryPoint() {
 
 (async () => {
   testParser();
+  testPinggy();
   testDelays();
   testEntryPoint();
   await testProcesses();

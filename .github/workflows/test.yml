@@ -63,30 +63,7 @@ jobs:
     - name: Verify tunnel connectivity
       run: |
         sleep 10
-        SERVER="${{ steps.test.outputs.server }}"
-        python3 << PYEOF
-        import urllib.request, ssl, time, sys, socket
-        from urllib.parse import urlparse
-        ctx = ssl.create_default_context()
-        server_raw = "${SERVER}".strip()
-        parsed = urlparse(server_raw if '://' in server_raw else f'https://{server_raw}')
-        host = (parsed.hostname or server_raw).strip()
-        url = f'https://{host}'
-        print(f'Testing tunnel: {url}')
-        for attempt in range(12):
-            try:
-                socket.getaddrinfo(host, 443)
-                resp = urllib.request.urlopen(url, timeout=30, context=ctx).read().decode()
-                print(f'Attempt {attempt+1} response: {resp[:200]}')
-                if 'TUNNEL_TEST_OK_AUTO' in resp:
-                    print('Tunnel verification PASSED')
-                    sys.exit(0)
-            except Exception as e:
-                print(f'Attempt {attempt+1} failed: {e}')
-            time.sleep(5)
-        print('Tunnel verification FAILED')
-        sys.exit(1)
-        PYEOF
+        python3 .github/scripts/verify_http.py "${{ steps.test.outputs.server }}" TUNNEL_TEST_OK_AUTO
 
   test-http-cf:
     strategy:
@@ -137,30 +114,7 @@ jobs:
     - name: Verify tunnel connectivity
       run: |
         sleep 10
-        SERVER="${{ steps.test.outputs.server }}"
-        python3 << PYEOF
-        import urllib.request, ssl, time, sys, socket
-        from urllib.parse import urlparse
-        ctx = ssl.create_default_context()
-        server_raw = "${SERVER}".strip()
-        parsed = urlparse(server_raw if '://' in server_raw else f'https://{server_raw}')
-        host = (parsed.hostname or server_raw).strip()
-        url = f'https://{host}'
-        print(f'Testing tunnel: {url}')
-        for attempt in range(12):
-            try:
-                socket.getaddrinfo(host, 443)
-                resp = urllib.request.urlopen(url, timeout=30, context=ctx).read().decode()
-                print(f'Attempt {attempt+1} response: {resp[:200]}')
-                if 'TUNNEL_TEST_OK_CF' in resp:
-                    print('Tunnel verification PASSED')
-                    sys.exit(0)
-            except Exception as e:
-                print(f'Attempt {attempt+1} failed: {e}')
-            time.sleep(5)
-        print('Tunnel verification FAILED')
-        sys.exit(1)
-        PYEOF
+        python3 .github/scripts/verify_http.py "${{ steps.test.outputs.server }}" TUNNEL_TEST_OK_CF
 
   test-http-localhost-run:
     strategy:
@@ -211,30 +165,7 @@ jobs:
     - name: Verify tunnel connectivity
       run: |
         sleep 10
-        SERVER="${{ steps.test.outputs.server }}"
-        python3 << PYEOF
-        import urllib.request, ssl, time, sys, socket
-        from urllib.parse import urlparse
-        ctx = ssl.create_default_context()
-        server_raw = "${SERVER}".strip()
-        parsed = urlparse(server_raw if '://' in server_raw else f'https://{server_raw}')
-        host = (parsed.hostname or server_raw).strip()
-        url = f'https://{host}'
-        print(f'Testing tunnel: {url}')
-        for attempt in range(12):
-            try:
-                socket.getaddrinfo(host, 443)
-                resp = urllib.request.urlopen(url, timeout=30, context=ctx).read().decode()
-                print(f'Attempt {attempt+1} response: {resp[:200]}')
-                if 'TUNNEL_TEST_OK_LHRUN' in resp:
-                    print('Tunnel verification PASSED')
-                    sys.exit(0)
-            except Exception as e:
-                print(f'Attempt {attempt+1} failed: {e}')
-            time.sleep(5)
-        print('Tunnel verification FAILED')
-        sys.exit(1)
-        PYEOF
+        python3 .github/scripts/verify_http.py "${{ steps.test.outputs.server }}" TUNNEL_TEST_OK_LHRUN
 
   test-http-pinggy:
     strategy:
@@ -285,30 +216,7 @@ jobs:
     - name: Verify tunnel connectivity
       run: |
         sleep 10
-        SERVER="${{ steps.test.outputs.server }}"
-        python3 << PYEOF
-        import urllib.request, ssl, time, sys, socket
-        from urllib.parse import urlparse
-        ctx = ssl.create_default_context()
-        server_raw = "${SERVER}".strip()
-        parsed = urlparse(server_raw if '://' in server_raw else f'https://{server_raw}')
-        host = (parsed.hostname or server_raw).strip()
-        url = f'https://{host}'
-        print(f'Testing tunnel: {url}')
-        for attempt in range(12):
-            try:
-                socket.getaddrinfo(host, 443)
-                resp = urllib.request.urlopen(url, timeout=30, context=ctx).read().decode()
-                print(f'Attempt {attempt+1} response: {resp[:200]}')
-                if 'TUNNEL_TEST_OK_PINGGY' in resp:
-                    print('Tunnel verification PASSED')
-                    sys.exit(0)
-            except Exception as e:
-                print(f'Attempt {attempt+1} failed: {e}')
-            time.sleep(5)
-        print('Tunnel verification FAILED')
-        sys.exit(1)
-        PYEOF
+        python3 .github/scripts/verify_http.py "${{ steps.test.outputs.server }}" TUNNEL_TEST_OK_PINGGY
 
   test-http-serveo:
     strategy:
@@ -359,30 +267,7 @@ jobs:
     - name: Verify tunnel connectivity
       run: |
         sleep 10
-        SERVER="${{ steps.test.outputs.server }}"
-        python3 << PYEOF
-        import urllib.request, ssl, time, sys, socket
-        from urllib.parse import urlparse
-        ctx = ssl.create_default_context()
-        server_raw = "${SERVER}".strip()
-        parsed = urlparse(server_raw if '://' in server_raw else f'https://{server_raw}')
-        host = (parsed.hostname or server_raw).strip()
-        url = f'https://{host}'
-        print(f'Testing tunnel: {url}')
-        for attempt in range(12):
-            try:
-                socket.getaddrinfo(host, 443)
-                resp = urllib.request.urlopen(url, timeout=30, context=ctx).read().decode()
-                print(f'Attempt {attempt+1} response: {resp[:200]}')
-                if 'TUNNEL_TEST_OK_SERVEO' in resp:
-                    print('Tunnel verification PASSED')
-                    sys.exit(0)
-            except Exception as e:
-                print(f'Attempt {attempt+1} failed: {e}')
-            time.sleep(5)
-        print('Tunnel verification FAILED')
-        sys.exit(1)
-        PYEOF
+        python3 .github/scripts/verify_http.py "${{ steps.test.outputs.server }}" TUNNEL_TEST_OK_SERVEO
 
   test-http-localtunnel:
     strategy:
@@ -433,31 +318,7 @@ jobs:
     - name: Verify tunnel connectivity
       run: |
         sleep 10
-        SERVER="${{ steps.test.outputs.server }}"
-        python3 << PYEOF
-        import urllib.request, ssl, time, sys, socket
-        from urllib.parse import urlparse
-        ctx = ssl.create_default_context()
-        server_raw = "${SERVER}".strip()
-        parsed = urlparse(server_raw if '://' in server_raw else f'https://{server_raw}')
-        host = (parsed.hostname or server_raw).strip()
-        url = f'https://{host}'
-        print(f'Testing tunnel: {url}')
-        for attempt in range(12):
-            try:
-                socket.getaddrinfo(host, 443)
-                req = urllib.request.Request(url, headers={'Bypass-Tunnel-Reminder': 'true'})
-                resp = urllib.request.urlopen(req, timeout=30, context=ctx).read().decode()
-                print(f'Attempt {attempt+1} response: {resp[:200]}')
-                if 'TUNNEL_TEST_OK_LOCALTUNNEL' in resp:
-                    print('Tunnel verification PASSED')
-                    sys.exit(0)
-            except Exception as e:
-                print(f'Attempt {attempt+1} failed: {e}')
-            time.sleep(5)
-        print('Tunnel verification FAILED')
-        sys.exit(1)
-        PYEOF
+        python3 .github/scripts/verify_http.py "${{ steps.test.outputs.server }}" TUNNEL_TEST_OK_LOCALTUNNEL
 
   test-tcp-auto:
     strategy:

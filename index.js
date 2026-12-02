@@ -7,10 +7,63 @@ const io = require('@actions/io');
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 
 
-// Helper script code — written to a temp file at runtime so we don't rely on
+// trycloudflare refuses quick tunnels with "quick tunnel provisioning failed
+// with status 429" when too many are requested at once, e.g. when a push
+// starts 20-40 CI jobs together. The fallback providers are much less
+// reliable (localhost.run often answers 502), so retry cf with a growing,
+// randomized delay first; the randomization spreads the jobs out.
+const CF_MAX_ATTEMPTS = 5;
+const CF_RETRY_BASE_MS = 10000;
+const CF_RETRY_MAX_MS = 80000;
+const CF_RETRY_JITTER_MS = 10000;
+
+// Delay before the attempt after `attempt` (1-based); rand is in [0, 1).
+// 10-20s, 20-30s, 40-50s, 80-90s.
+function cfRetryDelayMs(attempt, rand) {
+  const base = Math.min(CF_RETRY_MAX_MS, CF_RETRY_BASE_MS * Math.pow(2, attempt - 1));
+  return base + Math.floor(rand * CF_RETRY_JITTER_MS);
+}
+
+// Read the tunnel host and whether trycloudflare refused with 429 from the
+// cloudflared log (JSON lines and plain text).
+function parseCfLog(logContent) {
+  let server = "";
+  let rateLimited = false;
+  const lines = logContent.split('\n');
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    if (/status 429\b|429 Too Many Requests/i.test(line)) {
+      rateLimited = true;
+    }
+    if (server) continue;
+    // Regex-first parse to handle non-JSON lines
+    const regexMatch = line.match(/https?:\/\/([A-Za-z0-9.-]+\.trycloudflare\.com)/);
+    if (regexMatch && regexMatch[1]) {
+      server = regexMatch[1];
+      continue;
+    }
+
+    // Fallback to JSON parse if line is JSON
+    try {
+      const jsonLine = JSON.parse(line);
+      if (jsonLine.message && typeof jsonLine.message === "string") {
+        const msgMatch = jsonLine.message.match(/https?:\/\/([A-Za-z0-9.-]+\.trycloudflare\.com)/);
+        if (msgMatch && msgMatch[1]) {
+          server = msgMatch[1];
+        }
+      }
+    } catch (e) {
+      // Skip invalid JSON lines
+    }
+  }
+  return { server: server, rateLimited: rateLimited };
+}
+
+
+// Helper script code -- written to a temp file at runtime so we don't rely on
 // a separate committed file being present in the action checkout.
 const HELPER_CODE = `
 "use strict";
@@ -60,6 +113,23 @@ function startBackgroundProcess(executable, args, logFile, options) {
     core.info(`Background process error for ${executable}: ${err.message}`);
   });
   child.unref();
+  return child;
+}
+
+// Stop a process started by startBackgroundProcess, with whatever it spawned.
+// Errors are ignored: the process has usually exited already.
+function stopBackgroundProcess(child) {
+  if (!child || !child.pid) return;
+  try {
+    if (os.platform() === 'win32') {
+      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      // detached: the child leads its own process group
+      process.kill(-child.pid, 'SIGKILL');
+    }
+  } catch (e) {
+    // already gone
+  }
 }
 
 
@@ -185,57 +255,57 @@ async function run(protocol, port) {
     core.info("Update failed or not needed: " + e.message);
   }
 
+  for (let attempt = 1; attempt <= CF_MAX_ATTEMPTS; attempt++) {
+    const result = await runCfAttempt(cfd, protocol, port, log);
+    if (result === "ok") {
+      return true;
+    }
+    if (result !== "rate-limited") {
+      core.warning("Cloudflared failed to get tunnel URL after 60 seconds.");
+      return false;
+    }
+    if (attempt === CF_MAX_ATTEMPTS) {
+      core.warning(`trycloudflare still answers 429 after ${CF_MAX_ATTEMPTS} attempts.`);
+      return false;
+    }
+    const delay = cfRetryDelayMs(attempt, Math.random());
+    core.info(`trycloudflare answered 429 (attempt ${attempt}/${CF_MAX_ATTEMPTS}), retrying in ${Math.round(delay / 1000)} seconds.`);
+    await sleep(delay);
+  }
+  return false;
+}
+
+// One quick-tunnel request: "ok" (output set), "rate-limited" (429) or
+// "timeout" (no URL within 60 seconds).
+async function runCfAttempt(cfd, protocol, port, log) {
   // Start tunnel in background
-  startBackgroundProcess(cfd, ['tunnel', '--url', `${protocol}://localhost:${port}`, '--output', 'json'], log);
+  const child = startBackgroundProcess(cfd, ['tunnel', '--url', `${protocol}://localhost:${port}`, '--output', 'json'], log);
 
-
+  let rateLimited = false;
   for (let i = 0; i < 12; i++) {
     await sleep(5000);
-    
-    // Read and parse log file (supports both JSON lines and plain text)
-    let server = "";
-    try {
-      const logContent = readLogFile(log);
-      const lines = logContent.split('\n');
-      
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        // Regex-first parse to handle non-JSON lines
-        const regexMatch = line.match(/https?:\/\/([A-Za-z0-9.-]+\.trycloudflare\.com)/);
-        if (regexMatch && regexMatch[1]) {
-          server = regexMatch[1];
-          break;
-        }
 
-        // Fallback to JSON parse if line is JSON
-        try {
-          const jsonLine = JSON.parse(line);
-          if (jsonLine.message && typeof jsonLine.message === "string") {
-            const msgMatch = jsonLine.message.match(/https?:\/\/([A-Za-z0-9.-]+\.trycloudflare\.com)/);
-            if (msgMatch && msgMatch[1]) {
-              server = msgMatch[1];
-              break;
-            }
-          }
-        } catch (e) {
-          // Skip invalid JSON lines
-        }
-      }
+    // Read and parse log file (supports both JSON lines and plain text)
+    let parsed = { server: "", rateLimited: false };
+    try {
+      parsed = parseCfLog(readLogFile(log));
     } catch (e) {
       core.info("Error reading log: " + e.message);
     }
 
-    if (!server) {
-      continue;
+    if (parsed.server) {
+      core.info("server: " + parsed.server);
+      // Write to GITHUB_OUTPUT
+      await setOutput("server", parsed.server);
+      return "ok";
     }
-    core.info("server: " + server);
-    
-    // Write to GITHUB_OUTPUT
-    await setOutput("server", server);
-    return true;
+    if (parsed.rateLimited) {
+      rateLimited = true;
+      break;
+    }
   }
-  
-  // On timeout, surface a helpful log snippet for debugging
+
+  // Surface a helpful log snippet for debugging
   try {
     const logContent = readLogFile(log).trim().split('\n');
     const tailLines = logContent.slice(-20).join('\n');
@@ -244,8 +314,11 @@ async function run(protocol, port) {
     core.info("Could not read log tail: " + e.message);
   }
 
-  core.warning("Cloudflared failed to get tunnel URL after 60 seconds.");
-  return false;
+  if (rateLimited) {
+    stopBackgroundProcess(child);
+    return "rate-limited";
+  }
+  return "timeout";
 }
 
 
@@ -568,7 +641,11 @@ async function main() {
 
 
 
-main().catch(ex => {
-  core.setFailed(ex.message);
-});
+if (require.main === module) {
+  main().catch(ex => {
+    core.setFailed(ex.message);
+  });
+}
+
+module.exports = { parseCfLog, cfRetryDelayMs };
 

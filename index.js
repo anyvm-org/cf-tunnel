@@ -28,15 +28,18 @@ function cfRetryDelayMs(attempt, rand) {
 }
 
 // Read the tunnel host and whether trycloudflare refused with 429 from the
-// cloudflared log (JSON lines and plain text).
+// cloudflared log (JSON lines and plain text). rateLimitLine is the line
+// that says so, trimmed and cut to 200 characters.
 function parseCfLog(logContent) {
   let server = "";
   let rateLimited = false;
+  let rateLimitLine = "";
   const lines = logContent.split('\n');
   for (const line of lines) {
     if (!line.trim()) continue;
-    if (/status 429\b|429 Too Many Requests/i.test(line)) {
+    if (!rateLimited && /status 429\b|429 Too Many Requests/i.test(line)) {
       rateLimited = true;
+      rateLimitLine = line.trim().slice(0, 200);
     }
     if (server) continue;
     // Regex-first parse to handle non-JSON lines
@@ -59,7 +62,7 @@ function parseCfLog(logContent) {
       // Skip invalid JSON lines
     }
   }
-  return { server: server, rateLimited: rateLimited };
+  return { server: server, rateLimited: rateLimited, rateLimitLine: rateLimitLine };
 }
 
 
@@ -79,7 +82,9 @@ const child = spawn(executable, args, {
 const logStream = fs.createWriteStream(logFile);
 child.stdout.on("data", (chunk) => logStream.write(chunk));
 child.stderr.on("data", (chunk) => logStream.write(chunk));
-child.on("exit", (code) => { logStream.end(); process.exit(code || 0); });
+// "close" comes after the child's output pipes are drained; exit only once
+// the log file has it all, or a short-lived child's last lines are lost.
+child.on("close", (code) => { logStream.end(() => process.exit(code || 0)); });
 child.on("error", (err) => {
   fs.appendFileSync(logFile, "spawn_helper error: " + err.message + "\\n");
   process.exit(1);
@@ -97,6 +102,9 @@ function startBackgroundProcess(executable, args, logFile, options) {
     // after the main Action Node process calls process.exit().
     const helperScript = logFile + '.helper.js';
     fs.writeFileSync(helperScript, HELPER_CODE);
+    // Empty the log now: the helper starts asynchronously, and a reader must
+    // not see the previous run's lines in the meantime.
+    fs.writeFileSync(logFile, "");
     child = spawn(process.execPath, [helperScript, logFile, useShell ? '1' : '0', executable, ...args], {
       stdio: 'ignore',
       detached: true,
@@ -104,10 +112,15 @@ function startBackgroundProcess(executable, args, logFile, options) {
     });
   } else {
     const fd = fs.openSync(logFile, 'w');
-    child = spawn(executable, args, {
-      stdio: ['ignore', fd, fd],
-      detached: true,
-    });
+    try {
+      child = spawn(executable, args, {
+        stdio: ['ignore', fd, fd],
+        detached: true,
+      });
+    } finally {
+      // the child has its own copy
+      fs.closeSync(fd);
+    }
   }
   child.on('error', (err) => {
     core.info(`Background process error for ${executable}: ${err.message}`);
@@ -122,7 +135,9 @@ function stopBackgroundProcess(child) {
   if (!child || !child.pid) return;
   try {
     if (os.platform() === 'win32') {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      // full path: a bare name is looked up in the working directory first
+      const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+      spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
     } else {
       // detached: the child leads its own process group
       process.kill(-child.pid, 'SIGKILL');
@@ -264,14 +279,13 @@ async function run(protocol, port) {
       core.warning("Cloudflared failed to get tunnel URL after 60 seconds.");
       return false;
     }
-    if (attempt === CF_MAX_ATTEMPTS) {
-      core.warning(`trycloudflare still answers 429 after ${CF_MAX_ATTEMPTS} attempts.`);
-      return false;
+    if (attempt < CF_MAX_ATTEMPTS) {
+      const delay = cfRetryDelayMs(attempt, Math.random());
+      core.info(`trycloudflare answered 429 (attempt ${attempt}/${CF_MAX_ATTEMPTS}), retrying in ${Math.round(delay / 1000)} seconds.`);
+      await sleep(delay);
     }
-    const delay = cfRetryDelayMs(attempt, Math.random());
-    core.info(`trycloudflare answered 429 (attempt ${attempt}/${CF_MAX_ATTEMPTS}), retrying in ${Math.round(delay / 1000)} seconds.`);
-    await sleep(delay);
   }
+  core.warning(`trycloudflare still answers 429 after ${CF_MAX_ATTEMPTS} attempts.`);
   return false;
 }
 
@@ -281,12 +295,11 @@ async function runCfAttempt(cfd, protocol, port, log) {
   // Start tunnel in background
   const child = startBackgroundProcess(cfd, ['tunnel', '--url', `${protocol}://localhost:${port}`, '--output', 'json'], log);
 
-  let rateLimited = false;
   for (let i = 0; i < 12; i++) {
     await sleep(5000);
 
     // Read and parse log file (supports both JSON lines and plain text)
-    let parsed = { server: "", rateLimited: false };
+    let parsed = { server: "", rateLimited: false, rateLimitLine: "" };
     try {
       parsed = parseCfLog(readLogFile(log));
     } catch (e) {
@@ -300,8 +313,10 @@ async function runCfAttempt(cfd, protocol, port, log) {
       return "ok";
     }
     if (parsed.rateLimited) {
-      rateLimited = true;
-      break;
+      // only the 429 line, not the raw log: the attempt is retried anyway
+      core.info(parsed.rateLimitLine);
+      stopBackgroundProcess(child);
+      return "rate-limited";
     }
   }
 
@@ -312,11 +327,6 @@ async function runCfAttempt(cfd, protocol, port, log) {
     core.info("Last log lines:\n" + tailLines);
   } catch (e) {
     core.info("Could not read log tail: " + e.message);
-  }
-
-  if (rateLimited) {
-    stopBackgroundProcess(child);
-    return "rate-limited";
   }
   return "timeout";
 }

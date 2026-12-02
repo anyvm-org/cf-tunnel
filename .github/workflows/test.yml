@@ -4,8 +4,12 @@ on: [push]
 
 jobs:
   unit:
-    runs-on: ubuntu-latest
-    name: Unit tests
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    name: Unit tests (${{ matrix.os }})
     steps:
     - uses: actions/checkout@v7
     - name: Run unit tests

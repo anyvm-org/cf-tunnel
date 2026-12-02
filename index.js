@@ -27,6 +27,20 @@ function cfRetryDelayMs(attempt, rand) {
   return base + Math.floor(rand * CF_RETRY_JITTER_MS);
 }
 
+// First quick-tunnel host in text: one DNS label under trycloudflare.com.
+// api.trycloudflare.com is the provisioning API, which cloudflared names in
+// its error messages; it is never a tunnel.
+function cfTunnelHost(text) {
+  const re = /https?:\/\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\.trycloudflare\.com\b/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[1].toLowerCase() !== "api") {
+      return m[1] + ".trycloudflare.com";
+    }
+  }
+  return "";
+}
+
 // Read the tunnel host and whether trycloudflare refused with 429 from the
 // cloudflared log (JSON lines and plain text). rateLimitLine is the line
 // that says so, trimmed and cut to 200 characters.
@@ -39,24 +53,18 @@ function parseCfLog(logContent) {
     if (!line.trim()) continue;
     if (!rateLimited && /status 429\b|429 Too Many Requests/i.test(line)) {
       rateLimited = true;
-      rateLimitLine = line.trim().slice(0, 200);
+      rateLimitLine = line.replace(/\r/g, "").trim().slice(0, 200);
     }
     if (server) continue;
     // Regex-first parse to handle non-JSON lines
-    const regexMatch = line.match(/https?:\/\/([A-Za-z0-9.-]+\.trycloudflare\.com)/);
-    if (regexMatch && regexMatch[1]) {
-      server = regexMatch[1];
-      continue;
-    }
+    server = cfTunnelHost(line);
+    if (server) continue;
 
-    // Fallback to JSON parse if line is JSON
+    // Fallback to JSON parse if line is JSON (the message may escape "/")
     try {
       const jsonLine = JSON.parse(line);
-      if (jsonLine.message && typeof jsonLine.message === "string") {
-        const msgMatch = jsonLine.message.match(/https?:\/\/([A-Za-z0-9.-]+\.trycloudflare\.com)/);
-        if (msgMatch && msgMatch[1]) {
-          server = msgMatch[1];
-        }
+      if (jsonLine && typeof jsonLine.message === "string") {
+        server = cfTunnelHost(jsonLine.message);
       }
     } catch (e) {
       // Skip invalid JSON lines
@@ -130,9 +138,11 @@ function startBackgroundProcess(executable, args, logFile, options) {
 }
 
 // Stop a process started by startBackgroundProcess, with whatever it spawned.
-// Errors are ignored: the process has usually exited already.
+// A process that has exited is left alone: its PID may belong to another
+// process by now. Errors are ignored.
 function stopBackgroundProcess(child) {
   if (!child || !child.pid) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (os.platform() === 'win32') {
       // full path: a bare name is looked up in the working directory first
@@ -313,8 +323,9 @@ async function runCfAttempt(cfd, protocol, port, log) {
       return "ok";
     }
     if (parsed.rateLimited) {
-      // only the 429 line, not the raw log: the attempt is retried anyway
-      core.info(parsed.rateLimitLine);
+      // only the 429 line, not the raw log: the attempt is retried anyway.
+      // The prefix keeps a "::" line from reading as a workflow command.
+      core.info("cloudflared: " + parsed.rateLimitLine);
       stopBackgroundProcess(child);
       return "rate-limited";
     }
@@ -328,6 +339,8 @@ async function runCfAttempt(cfd, protocol, port, log) {
   } catch (e) {
     core.info("Could not read log tail: " + e.message);
   }
+  // do not leave it running: it could still open a tunnel nobody uses
+  stopBackgroundProcess(child);
   return "timeout";
 }
 
@@ -657,5 +670,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseCfLog, cfRetryDelayMs };
+module.exports = { parseCfLog, cfRetryDelayMs, startBackgroundProcess, stopBackgroundProcess };
 
